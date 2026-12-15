@@ -17,21 +17,40 @@ import time
 import unicodedata
 import zlib
 
+import shutil
+
 import requests
 
-FOLDERS = {
+# The library's Google Drive folder ("FR MATA", shared: anyone with the link - viewer).
+# Its sub-folders and Excel files are found by name; anything not (yet) in it is
+# taken from the older folders below.
+DRIVE_ROOT = "1kih37fd7ZUA7I9BLhrrskgdq6N4jzx-c"
+FOLDER_NAMES = {  # category: names of the sub-folder (lower case)
+    "books": ["fr matta", "frmatta", "books"],
+    "markos": ["markos", "morcos"],
+    "about": ["fr matta - about", "frmatta - about", "about"],
+}
+OLD_FOLDERS = {
     "books": "1LM4nv23mI0KFFZwcvx7_3c8XTAm3SIfS",   # Fr Matta
     "markos": "1CyPNIy8Xd7incu3QGcb4aXzPHiCsf0ua",  # Markos
     "about": "15PLAaGmRW2M8dkHxmBL3DYT7C79lzneC",   # Fr Matta - About
 }
-FIHRIS_ID = "1do9kp10x6eZgypG51314ziA2iE8VpTDV"     # fihris.xlsx
-ARTICLES_ID = "1uYBhAqKbG9Q-ltSMMnt5rOKmK_aLFMYn"   # frmattaArticales.xlsx
-LISTS = [  # article lists shown in the apps: kind, Drive id of the xlsx
-    ("frmatta", ARTICLES_ID),
-    ("frmatta_en", "1mER2I41Gj133rydVkz5Xw5x2vM9cz7ZV"),  # frmattaArticalesEN.xlsx
-    ("markos", "1ACByMbVHaoVUTyT-mJG5-4UtmyE5fVS8"),      # markos.xlsx (whole magazine)
-    ("fathers", "170EK58fujGSq8MLSrAzPIxRYkTDNz6ES"),     # fathers.xlsx
+OLD_XLSX = {
+    "fihris.xlsx": "1do9kp10x6eZgypG51314ziA2iE8VpTDV",
+    "frmattaarticales.xlsx": "1uYBhAqKbG9Q-ltSMMnt5rOKmK_aLFMYn",
+    "frmattaarticalesen.xlsx": "1mER2I41Gj133rydVkz5Xw5x2vM9cz7ZV",
+    "markos.xlsx": "1ACByMbVHaoVUTyT-mJG5-4UtmyE5fVS8",
+    "fathers.xlsx": "170EK58fujGSq8MLSrAzPIxRYkTDNz6ES",
+}
+FIHRIS_NAME = "fihris.xlsx"
+LISTS = [  # article lists shown in the apps: kind, name of the xlsx
+    ("frmatta", "frmattaarticales.xlsx"),
+    ("frmatta_en", "frmattaarticalesen.xlsx"),
+    ("markos", "markos.xlsx"),      # whole magazine
+    ("fathers", "fathers.xlsx"),
 ]
+FOLDERS = dict(OLD_FOLDERS)  # filled in by resolve_sources()
+XLSX = dict(OLD_XLSX)
 MONTH_ALIASES = [["يناير"], ["فبراير", "فبراير"], ["مارس"], ["ابريل"], ["مايو"], ["يونيو", "يونيه"],
                  ["يوليو", "يوليه"], ["اغسطس"], ["سبتمبر"], ["اكتوبر"], ["نوفمبر"], ["ديسمبر"]]
 
@@ -176,6 +195,46 @@ def list_folder(fid):
     return items
 
 
+def try_list(fid):
+    try:
+        r = S.get("https://drive.google.com/embeddedfolderview", params={"id": fid}, timeout=60)
+        r.raise_for_status()
+    except Exception as e:
+        print("  could not list", fid, e)
+        return []
+    pat = re.compile(r'<div class="flip-entry" id="entry-([^"]+)"(.*?)'
+                     r'<div class="flip-entry-title">(.*?)</div>', re.S)
+    return [{"id": a, "title": html.unescape(t).strip(), "folder": "/folders/" in m}
+            for a, m, t in pat.findall(r.text)]
+
+
+def resolve_sources():
+    """Use the sub-folders / Excel files of DRIVE_ROOT; keep the old ids for anything missing."""
+    root = try_list(DRIVE_ROOT)
+    print("Drive folder %s: %d items" % (DRIVE_ROOT, len(root)))
+    places = [root] + [try_list(i["id"]) for i in root if i["folder"]]
+    for items in places:
+        for it in items:
+            name = it["title"].strip().lower()
+            if it["folder"]:
+                for cat, names in FOLDER_NAMES.items():
+                    if name in names and items is root:
+                        FOLDERS[cat] = it["id"]
+            elif name in XLSX:
+                XLSX[name] = it["id"]
+    for cat, fid in FOLDERS.items():
+        print("  %-7s %s %s" % (cat, fid, "(new)" if fid != OLD_FOLDERS[cat] else "(old folder)"))
+    for name, fid in XLSX.items():
+        print("  %-24s %s" % (name, "(new)" if fid != OLD_XLSX[name] else "(old file)"))
+
+
+def old_ids_by_name(cat):
+    """file name -> Drive id in the old folder, so text already extracted is reused."""
+    if FOLDERS[cat] == OLD_FOLDERS[cat]:
+        return {}
+    return {i["title"]: i["id"] for i in try_list(OLD_FOLDERS[cat]) if not i["folder"]}
+
+
 def download(fid, dest):
     url = "https://drive.usercontent.google.com/download"
     params = {"id": fid, "export": "download", "confirm": "t"}
@@ -242,6 +301,9 @@ def extract_outline(pdf):
 def get_text(item):
     """Return {'pages': [...], 'size': n, 'outline': [...]} for a Drive PDF, using the cache."""
     cf = os.path.join(CACHE, item["id"] + ".json.gz")
+    old = item.get("old_id")
+    if old and not os.path.exists(cf) and os.path.exists(os.path.join(CACHE, old + ".json.gz")):
+        shutil.copy(os.path.join(CACHE, old + ".json.gz"), cf)
     if os.path.exists(cf):
         with gzip.open(cf, "rt", encoding="utf-8") as f:
             data = json.load(f)
@@ -284,15 +346,17 @@ def main():
     os.makedirs(CACHE, exist_ok=True)
     os.makedirs(TMP, exist_ok=True)
     os.makedirs(OUT_DIR, exist_ok=True)
+    resolve_sources()
 
     fihris = {}
-    for r in read_xlsx(FIHRIS_ID):
+    for r in read_xlsx(XLSX[FIHRIS_NAME]):
         if len(r) >= 2 and as_int(r[0]) is not None and r[1]:
             fihris[as_int(r[0])] = str(r[1]).strip()
     print("fihris titles:", len(fihris))
 
     lists = {}
-    for kind, fid in LISTS:
+    for kind, xname in LISTS:
+        fid = XLSX[xname]
         rows = []
         for r in read_xlsx(fid)[1:]:
             if len(r) >= 4 and as_int(r[0]) and r[3]:
@@ -308,6 +372,7 @@ def main():
     for cat, fid in FOLDERS.items():
         items = [i for i in list_folder(fid) if not i["folder"] and i["title"].lower().endswith(".pdf")]
         print("%s: %d PDF files" % (cat, len(items)))
+        old_ids = old_ids_by_name(cat)
         for it in items:
             stem_name = it["title"][:-4].strip()
             code = as_int(stem_name)
@@ -322,7 +387,7 @@ def main():
             else:
                 title, sort, year = stem_name, 0, 0
             docs.append({"cat": cat, "title": title, "drive_id": it["id"], "file": it["title"],
-                         "sort": sort, "year": year})
+                         "sort": sort, "year": year, "old_id": old_ids.get(it["title"])})
 
     if os.path.exists(OUT_DB):
         os.remove(OUT_DB)
@@ -350,7 +415,7 @@ def main():
     for n, d in enumerate(docs, 1):
         print("[%d/%d] %s" % (n, len(docs), d["file"]))
         try:
-            data = get_text({"id": d["drive_id"], "title": d["title"]})
+            data = get_text({"id": d["drive_id"], "title": d["title"], "old_id": d.get("old_id")})
         except Exception as e:
             print("  SKIPPED:", e)
             failed += 1
