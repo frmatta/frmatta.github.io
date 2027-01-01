@@ -1,85 +1,190 @@
 name: Build APK
 
+# Builds Android + Windows together and puts them in one release named after the VERSION file.
+# The run number is Android's versionCode: keep this file's name, or updates stop installing.
 on:
   push:
     branches: [ main ]
-    paths-ignore: [ 'windows/**', '.github/workflows/windows.yml', 'README.md', 'web/**', 'webtools/**', '.github/workflows/pages.yml' ]
+    paths: [ 'bootstrap.zip', 'VERSION', 'app/**', 'windows/**', 'tools/**', '.github/workflows/build.yml' ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: true
+
 jobs:
-  build:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    outputs:
+      ready: ${{ steps.p.outputs.ready }}
+      sha: ${{ steps.p.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Unpack project files (first run only)
+      - name: Unpack bootstrap.zip if it was uploaded
+        id: p
         run: |
           if [ -f bootstrap.zip ]; then
-            unzip -o bootstrap.zip
-            git rm -q bootstrap.zip
+            unzip -qo bootstrap.zip && git rm -q bootstrap.zip
+            if [ -f remove.txt ]; then
+              while read -r f; do git rm -rq --ignore-unmatch "$f"; done < remove.txt
+              rm remove.txt
+            fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "Unpack project files"
-            git push
+            git add -A && git commit -qm "Fr. Matta Library $(cat VERSION)" && git push
           fi
+          if [ -f VERSION ]; then echo "ready=true" >> $GITHUB_OUTPUT; fi
+          echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
+  check:
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
+        with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
+        with: { gradle-version: '8.7' }
       - name: Compile app (quick check before the long indexing)
-        run: gradle --no-daemon compileReleaseKotlin
+        run: gradle --no-daemon compileReleaseKotlin processReleaseResources
 
+  installer-check:
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
+      - name: Check the installer and the IIS script (without the books index)
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\setup-iis.ps1", [ref]$null, [ref]$errs)
+          if ($errs) { $errs; exit 1 }
+          New-Item -ItemType Directory -Force dist\FrMattaLibrary, data | Out-Null
+          Set-Content dist\FrMattaLibrary\FrMattaLibrary.exe x
+          Set-Content data\library.db x
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Q installer.iss
+          exit $LASTEXITCODE
+
+  data:
+    needs: [ prepare, check, installer-check ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
       - name: Install tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q poppler-utils python3-requests python3-openpyxl
           /usr/bin/python3 -m pip install --user --break-system-packages -q pypdf
           mkdir -p cache/text
-
       - uses: actions/cache/restore@v4
         with:
           path: cache/text
           key: pdftext-${{ github.run_id }}
           restore-keys: pdftext-
-
       - name: Build search index from Google Drive
-        env:
-          PYTHONUNBUFFERED: '1'
+        env: { PYTHONUNBUFFERED: '1' }
         run: /usr/bin/python3 tools/build_index.py
-
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: cache/text
           key: pdftext-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: index
+          path: app/src/main/assets/library.*
+          retention-days: 3
 
+  android:
+    needs: [ prepare, data ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: index, path: app/src/main/assets }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
       - name: Build APK
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle --no-daemon assembleRelease
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk FrMattaLibrary-1.0.${{ github.run_number }}.apk
-
+        run: |
+          V=$(tr -d '[:space:]' < VERSION)
+          VERSION_NAME=$V gradle --no-daemon assembleRelease
+          mkdir out && cp app/build/outputs/apk/release/app-release.apk "out/FrMattaLibrary-$V.apk"
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/apksigner verify "out/FrMattaLibrary-$V.apk"
+          $BT/aapt dump badging "out/FrMattaLibrary-$V.apk" | grep -E '^package|^application-label:'
       - uses: actions/upload-artifact@v4
-        with:
-          name: FrMattaLibrary-apk
-          path: FrMattaLibrary-*.apk
+        with: { name: out-android, path: out/* }
 
+  windows:
+    needs: [ prepare, data ]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: index, path: windows/data }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build program
+        working-directory: windows
+        run: |
+          $v = (Get-Content ..\VERSION).Trim()
+          pip install -q pyinstaller
+          pyinstaller --noconfirm --onedir --windowed --name FrMattaLibrary --icon icon.ico --add-data "web;web" --add-data "../VERSION;." server.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force output | Out-Null
+          $dir = "portable-build\FrMattaLibrary"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist\FrMattaLibrary\* $dir -Recurse
+          Copy-Item data\library.db, icon.ico $dir
+          Copy-Item portable\* $dir
+          Compress-Archive -Path $dir -DestinationPath "output\FrMattaLibrary-PC-$v.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Q /DAppVersion=$v installer.iss
+          exit $LASTEXITCODE
+      - name: Start the program once
+        working-directory: windows
+        run: |
+          $p = Start-Process portable-build\FrMattaLibrary\FrMattaLibrary.exe -ArgumentList '--no-browser' -PassThru
+          Start-Sleep 12
+          $i = Invoke-RestMethod http://127.0.0.1:47321/api/info
+          $i | ConvertTo-Json -Depth 4
+          Stop-Process $p -Force
+          if (-not $i.version) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: out-windows, path: windows/output/* }
+
+  release:
+    needs: [ prepare, android, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.prepare.outputs.sha }}" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: out-*, path: out, merge-multiple: true }
+      - id: v
+        run: echo "v=$(tr -d '[:space:]' < VERSION)" >> $GITHUB_OUTPUT
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: FrMattaLibrary 1.0.${{ github.run_number }}
-          files: FrMattaLibrary-*.apk
+          tag_name: v${{ steps.v.outputs.v }}
+          name: Fr. Matta Library ${{ steps.v.outputs.v }}
+          body_path: RELEASE_NOTES.md
+          files: out/*
