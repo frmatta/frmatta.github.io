@@ -2,7 +2,7 @@
 """Builds the public web site (GitHub Pages) from the search index.
 
 Input : app/src/main/assets/library.db  (made by tools/build_index.py)
-Output: _site/  — the files of web/, windows/web/norm.js, the sql.js-httpvfs
+Output: _site/  — the files of web/, norm.js, icon.png and fonts/ of windows/web, the sql.js-httpvfs
         files (node_modules) and data/:
           info.json, docs.json, pagemap.json, outline.json, list-<kind>.json
           db/config.json + db/library.db.000, .001 ...  (search index in 10 MB pieces,
@@ -34,9 +34,10 @@ def main():
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(os.path.join(ROOT, "web"), OUT)
     shutil.copy(os.path.join(ROOT, "windows", "web", "norm.js"), OUT)
-    icon = os.path.join(ROOT, "app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png")
-    if os.path.exists(icon) and not os.path.exists(os.path.join(OUT, "icon.png")):
-        shutil.copy(icon, os.path.join(OUT, "icon.png"))
+    shutil.copy(os.path.join(ROOT, "windows", "web", "icon.png"), OUT)
+    shutil.copytree(os.path.join(ROOT, "windows", "web", "fonts"), os.path.join(OUT, "fonts"))
+    with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
+        release = f.read().strip()
     os.makedirs(os.path.join(OUT, "vendor"))
     for f in ("index.js", "sqlite.worker.js", "sql-wasm.wasm"):
         shutil.copy(os.path.join(VENDOR, f), os.path.join(OUT, "vendor", f))
@@ -107,7 +108,7 @@ def main():
                             "databaseLengthBytes": size, "serverChunkSize": CHUNK,
                             "urlPrefix": "library.db.", "suffixLength": 3, "cacheBust": version})
     dump("info.json", {"built": meta.get("built"), "pages": meta.get("pages"), "docs": meta.get("docs"),
-                       "counts": counts, "lists": kinds, "version": version})
+                       "counts": counts, "lists": kinds, "version": version, "release": release})
     print("web site: %d docs, %d page ranges, database %.1f MB in %d pieces"
           % (len(docs), len(pagemap), size / 1048576, n))
 
