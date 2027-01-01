@@ -10,12 +10,11 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.text.InputType
 import android.util.LruCache
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -35,6 +34,8 @@ class PdfViewerActivity : AppCompatActivity() {
     private lateinit var list: RecyclerView
     private lateinit var lm: LinearLayoutManager
     private lateinit var file: File
+    private lateinit var head: Ui.Header
+    private var current = 1
     private var pageCount = 0
     private var targetWidth = 1080
     private val cache = object : LruCache<Int, Bitmap>((Runtime.getRuntime().maxMemory() / 5).toInt()) {
@@ -46,17 +47,17 @@ class PdfViewerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
         file = File(intent.getStringExtra("path") ?: "")
-        supportActionBar?.title = intent.getStringExtra("title") ?: ""
-        supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        head = Ui.header(this, intent.getStringExtra("title") ?: "", "") { finish() }
+        head.title.textSize = 17f
+        val asked = intent.getIntExtra("page", 1)
 
         try {
             pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             renderer = PdfRenderer(pfd!!)
             pageCount = renderer!!.pageCount
         } catch (e: Exception) {
-            Toast.makeText(this, "تعذّر عرض الملف هنا، سيتم فتحه في تطبيق آخر", Toast.LENGTH_LONG).show()
-            openExternal()
-            finish()
+            current = asked
+            openExternal("تعذّر عرض الملف هنا، سيُفتح في تطبيق آخر.\n", true)
             return
         }
 
@@ -67,37 +68,51 @@ class PdfViewerActivity : AppCompatActivity() {
         list.layoutManager = lm
         list.adapter = PageAdapter()
         list.setItemViewCacheSize(4)
-        setContentView(list)
+        head.view.addView(Ui.button(this, "صفحة…") { askPage() })
+        val other = Ui.button(this, "↗") { openExternal("", false) }
+        other.contentDescription = "فتح في تطبيق آخر"
+        head.view.addView(other, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply {
+            marginStart = Ui.dp(this@PdfViewerActivity, 6)
+        })
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            addView(head.view)
+        }
+        val q = intent.getStringExtra("query")
+        if (asked > 1 || !q.isNullOrBlank()) {
+            // the page of the search result stays visible; a tap returns to it
+            root.addView(Ui.text(this, (if (q.isNullOrBlank()) "الصفحة المطلوبة: $asked" else "نتيجة البحث «$q»: صفحة $asked") +
+                "  (اضغط للرجوع إليها)", 15f, true, R.color.accent).apply {
+                setBackgroundColor(Ui.color(this@PdfViewerActivity, R.color.card))
+                setPadding(Ui.dp(context, 14), Ui.dp(context, 6), Ui.dp(context, 14), Ui.dp(context, 6))
+                setOnClickListener { goTo(asked) }
+            })
+        }
+        root.addView(list, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+        setContentView(root)
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) = updateSubtitle()
         })
 
-        val start = intent.getIntExtra("page", 1).coerceIn(1, maxOf(1, pageCount))
-        lm.scrollToPositionWithOffset(start - 1, 0)
-        updateSubtitle(start)
-        val q = intent.getStringExtra("query")
-        if (!q.isNullOrBlank()) {
-            Toast.makeText(this, "صفحة $start: تحتوي على «$q»", Toast.LENGTH_LONG).show()
-        }
+        goTo(savedInstanceState?.getInt("current") ?: asked)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("current", current)
+    }
+
+    private fun goTo(page: Int) {
+        val p = page.coerceIn(1, maxOf(1, pageCount))
+        lm.scrollToPositionWithOffset(p - 1, 0)
+        updateSubtitle(p)
     }
 
     private fun updateSubtitle(p: Int = lm.findFirstVisibleItemPosition() + 1) {
-        if (p > 0) supportActionBar?.subtitle = "صفحة $p من $pageCount"
-    }
-
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "انتقال إلى صفحة")
-        menu.add(0, 2, 1, "فتح في تطبيق آخر (تكبير وبحث)")
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            android.R.id.home -> { finish(); return true }
-            1 -> { askPage(); return true }
-            2 -> { openExternal(); return true }
-        }
-        return super.onOptionsItemSelected(item)
+        if (p <= 0) return
+        current = p
+        head.subtitle.text = "صفحة $p من $pageCount"
     }
 
     private fun askPage() {
@@ -108,12 +123,22 @@ class PdfViewerActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("انتقال إلى صفحة").setView(input)
             .setPositiveButton("انتقال") { _, _ ->
                 val p = input.text.toString().toIntOrNull()
-                if (p != null && p in 1..pageCount) { lm.scrollToPositionWithOffset(p - 1, 0); updateSubtitle(p) }
+                if (p != null && p in 1..pageCount) goTo(p)
             }
             .setNegativeButton("إلغاء", null).show()
     }
 
-    private fun openExternal() {
+    /** Other apps usually open a book at its first page, so the page number is shown first. */
+    private fun openExternal(note: String, finishAfter: Boolean) {
+        AlertDialog.Builder(this).setTitle("اذهب إلى صفحة $current")
+            .setMessage(note + "التطبيق الآخر قد يفتح الكتاب من أوله. اذهب فيه إلى صفحة $current.")
+            .setPositiveButton("فتح") { _, _ -> sendToOtherApp(); if (finishAfter) finish() }
+            .setNegativeButton("إلغاء") { _, _ -> if (finishAfter) finish() }
+            .setOnCancelListener { if (finishAfter) finish() }
+            .show()
+    }
+
+    private fun sendToOtherApp() {
         try {
             val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
             val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")

@@ -1,12 +1,13 @@
-"""FrMattaBooksLibrary — local web app (كتابات الأب متى المسكين ومجلة مرقس).
+"""Fr. Matta Library — local web app (كتابات الأب متى المسكين ومجلة مرقس).
 
-Two editions (edition.json beside the program):
-  offline - books come from the LibraryData folder next to the program.
-            Can also run under IIS as a local web site (HttpPlatformHandler).
-  online  - each book is downloaded from Google Drive the first time.
-Runs a small web server on 127.0.0.1 and opens it in the default browser.
-Search uses the bundled SQLite FTS4 index.
+One program. The books come from (settings screen, or config.json written by the installer):
+  offline - a LibraryData folder on this computer.
+  online  - a Google Drive folder; each book is downloaded the first time it is opened.
+Runs a small web server on 127.0.0.1 and opens it in the default browser, or runs under
+IIS as a web site (HttpPlatformHandler). The installer sets the site up; the site itself
+has no settings. Search uses the bundled SQLite FTS4 index.
 """
+import html
 import json
 import mimetypes
 import os
@@ -26,8 +27,12 @@ from urllib.parse import parse_qs, urlparse
 
 import norm
 
-APP_NAME = "FrMattaBooksLibrary"
-VERSION = "3.1"
+APP_NAME = "FrMattaLibrary"
+DATA_NAME = "FrMattaBooksLibrary"  # name of the data folder since version 3: keeps books already downloaded
+DEFAULT_FOLDER = "1kih37fd7ZUA7I9BLhrrskgdq6N4jzx-c"
+FOLDER_NAMES = {"books": ("fr matta", "frmatta", "books"), "markos": ("markos", "morcos"),
+                "about": ("fr matta - about", "frmatta - about", "about")}
+EXTRA_ID = 1000000
 PORT = 47321
 IDLE_LIMIT = 300  # desktop mode: stop when no browser tab has called for 5 minutes
 CAT_FOLDER = {"books": "Fr Matta", "markos": "Markos", "about": "Fr Matta - About"}
@@ -56,19 +61,18 @@ IIS_PORT = os.environ.get("HTTP_PLATFORM_PORT") or os.environ.get("ASPNETCORE_PO
 SERVER_MODE = bool(IIS_PORT) or "--server" in sys.argv
 
 
-def _edition():
-    for f in (os.path.join(BASE, "edition.json"), os.path.join(RES, "edition.json")):
+def _version():
+    for f in (os.path.join(RES, "VERSION"), os.path.join(BASE, "..", "VERSION")):
         try:
             with open(f, "r", encoding="utf-8-sig") as fh:
-                e = json.load(fh).get("edition")
-            if e in ("offline", "online"):
-                return e
-        except Exception:
+                return fh.read().strip()
+        except OSError:
             pass
-    return "online"
+    return "?"
 
 
-EDITION = _edition()
+VERSION = _version()
+PORTABLE = os.path.exists(os.path.join(BASE, "portable.txt"))
 
 
 def _writable(d):
@@ -85,12 +89,12 @@ def _writable(d):
 
 def _data_dir():
     cands = []
-    if EDITION == "offline":
-        cands.append(os.path.join(BASE, "UserData"))  # portable: keep everything beside the program
+    if PORTABLE or SERVER_MODE:
+        cands.append(os.path.join(BASE, "UserData"))  # keep everything beside the program
     if not SERVER_MODE and os.environ.get("APPDATA"):
-        cands.append(os.path.join(os.environ["APPDATA"], APP_NAME))
+        cands.append(os.path.join(os.environ["APPDATA"], DATA_NAME))
     cands += [os.path.join(BASE, "UserData"),
-              os.path.join(os.environ.get("TEMP") or os.path.expanduser("~"), APP_NAME)]
+              os.path.join(os.environ.get("TEMP") or os.path.expanduser("~"), DATA_NAME)]
     for d in cands:
         if _writable(d):
             return d
@@ -127,25 +131,46 @@ def _abs(p):
     return os.path.normpath(p if os.path.isabs(p) else os.path.join(BASE, p))
 
 
-def settings():
-    """Online edition: always Google Drive. Offline edition: the LibraryData folder chosen
-    in the settings screen or config.json, else the one found beside the program."""
-    if EDITION != "offline":
-        return {"mode": "online", "libraryData": ""}
-    for f in (os.path.join(DATA, "settings.json"), os.path.join(BASE, "config.json")):
-        d = read_json(f)
-        if d and d.get("libraryData") and is_library_data(_abs(d["libraryData"])):
-            return {"mode": "offline", "libraryData": _abs(d["libraryData"])}
+def find_library():
     for c in (os.path.join(BASE, "LibraryData"), os.path.join(BASE, "..", "LibraryData"),
               os.path.join(BASE, "..", "..", "LibraryData")):
         if is_library_data(c):
-            return {"mode": "offline", "libraryData": os.path.abspath(c)}
-    return {"mode": "offline", "libraryData": ""}
+            return os.path.abspath(c)
+    return ""
 
 
-def save_settings(s):
+def settings():
+    """Choices of the settings screen, else of the installer (config.json), else found beside the program.
+    Running the installer again (new "stamp") replaces choices made earlier in the settings screen."""
+    conf = read_json(os.path.join(BASE, "config.json")) or {}
+    user = {} if SERVER_MODE else read_json(os.path.join(DATA, "settings.json")) or {}
+    s = user if user and user.get("stamp") == conf.get("stamp") else conf
+    lib = s.get("libraryData") or ""
+    lib = _abs(lib) if lib else find_library()
+    mode = s.get("mode")
+    if mode not in ("offline", "online"):
+        mode = "offline" if is_library_data(lib) else "online"
+    return {"mode": mode, "libraryData": lib, "driveFolder": s.get("driveFolder") or DEFAULT_FOLDER,
+            "stamp": conf.get("stamp")}
+
+
+def save_settings(**changes):
+    s = dict(settings(), **changes)
     with open(os.path.join(DATA, "settings.json"), "w", encoding="utf-8") as f:
         json.dump(s, f, ensure_ascii=False, indent=2)
+
+
+def masked_link():
+    """Only the beginning of the link is ever sent to the browser."""
+    return "drive.google.com/…/" + settings()["driveFolder"][:4] + "••••••••"
+
+
+def parse_link(link):
+    link = (link or "").strip()
+    m = re.search(r"/folders/([\w-]{15,})", link) or re.search(r"[?&]id=([\w-]{15,})", link)
+    if m:
+        return m.group(1)
+    return link if re.fullmatch(r"[\w-]{20,}", link) else None
 
 
 # ------------------------------------------------------------------ database
@@ -170,6 +195,7 @@ if has_table("docinfo"):
                                     "FROM docs d LEFT JOIN docinfo i ON i.doc=d.id ORDER BY d.id")}
 else:
     DOCS = {d["id"]: d for d in q("SELECT id,cat,title,drive_id AS driveId,file,size,pages,year FROM docs ORDER BY id")}
+KNOWN = {(d["cat"], (d["file"] or "").lower()): d["id"] for d in DOCS.values()}
 META = {r["k"]: r["v"] for r in q("SELECT k,v FROM meta")}
 HAS_ALIST = has_table("alist")
 HAS_OUTLINE = has_table("outline")
@@ -217,6 +243,92 @@ def snippet(text, query):
     return {"pre": text[:220].replace("\n", " "), "hit": "", "post": ""}
 
 
+# ------------------------------------------------------------------ Google Drive folder
+DRIVE_FILE = os.path.join(DATA, "drive.json")  # files of a folder other than the original one
+
+
+def list_drive(fid):
+    req = urllib.request.Request("https://drive.google.com/embeddedfolderview?id=" + fid,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        page = r.read().decode("utf-8", "replace")
+    pat = re.compile(r'<div class="flip-entry" id="entry-([^"]+)"(.*?)<div class="flip-entry-title">(.*?)</div>', re.S)
+    return [{"id": a, "title": html.unescape(t).strip(), "folder": "/folders/" in m} for a, m, t in pat.findall(page)]
+
+
+def read_drive_folder(fid):
+    """{"books/04.pdf": drive id}: sub-folders found by name, or all PDF files of a simple folder."""
+    root, files = list_drive(fid), {}
+
+    def add(cat, items):
+        for i in items:
+            if not i["folder"] and i["title"].lower().endswith(".pdf"):
+                files[cat + "/" + i["title"].lower()] = i["id"]
+    for cat, names in FOLDER_NAMES.items():
+        sub = next((i for i in root if i["folder"] and i["title"].lower() in names), None)
+        if sub:
+            add(cat, list_drive(sub["id"]))
+    if not files:
+        add("books", root)
+    return files
+
+
+def drive_files():
+    fid = settings()["driveFolder"]
+    if fid == DEFAULT_FOLDER:
+        return {}  # the index already has the files of the original folder
+    d = read_json(DRIVE_FILE) or {}
+    return d.get("files", {}) if d.get("folder") == fid else {}
+
+
+def save_drive_files(fid, files):
+    with open(DRIVE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"folder": fid, "files": files}, f, ensure_ascii=False)
+
+
+def drive_start():
+    """The installer only writes the link; its files are read when the program starts."""
+    fid = settings()["driveFolder"]
+    if fid != DEFAULT_FOLDER and not drive_files():
+        try:
+            files = read_drive_folder(fid)
+            if files:
+                save_drive_files(fid, files)
+        except Exception:
+            pass
+    refresh_sources()
+
+
+def refresh_sources():
+    """Drive ids of the chosen folder, and new files that the index doesn't know (open, not searchable)."""
+    global DOCS
+    files, s = drive_files(), settings()
+    for d in DOCS.values():
+        if d["id"] < EXTRA_ID:
+            d.setdefault("indexId", d["driveId"])
+            d["driveId"] = files.get(d["cat"] + "/" + d["file"].lower(), d["indexId"])
+    extra = {k: v for k, v in files.items()}
+    if s["mode"] == "offline" and is_library_data(s["libraryData"]):
+        for cat, folder in CAT_FOLDER.items():
+            try:
+                for f in os.listdir(os.path.join(s["libraryData"], folder)):
+                    if f.lower().endswith(".pdf"):
+                        extra.setdefault(cat + "/" + f.lower(), None)
+            except OSError:
+                pass
+    new, n = {}, EXTRA_ID
+    for key in sorted(extra):
+        cat, file = key.split("/", 1)
+        if (cat, file) in KNOWN:
+            continue
+        name = file[:-4]
+        n += 1
+        new[n] = {"id": n, "cat": cat, "title": "مجلة مرقس " + name if cat == "markos" else name,
+                  "driveId": extra[key], "file": file, "size": 0, "pages": None,
+                  "year": int(name) if name.isdigit() else 0, "tocPage": None, "pageOffset": None}
+    DOCS = {**{i: d for i, d in DOCS.items() if i < EXTRA_ID}, **new}
+
+
 # ------------------------------------------------------------------ files / downloads
 def local_path(doc):
     s = settings()
@@ -227,6 +339,8 @@ def local_path(doc):
 
 
 def cached_path(doc):
+    if not doc["driveId"]:
+        return None
     p = os.path.join(CACHE, doc["driveId"] + ".pdf")
     return p if os.path.exists(p) and os.path.getsize(p) > 1024 else None
 
@@ -296,7 +410,7 @@ def pick_folder():
         root = tkinter.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        d = filedialog.askdirectory(title="اختر مجلد LibraryData")
+        d = filedialog.askdirectory(title="اختر فولدر الكتب LibraryData")
         root.destroy()
         return os.path.normpath(d) if d else None
     except Exception:
@@ -307,7 +421,7 @@ def pick_folder():
 SERVER = None
 
 
-ADMIN_ONLY = {"quit", "pick-folder", "open-external", "set-settings", "cache-clear"}
+ADMIN_ONLY = {"quit", "pick-folder", "open-external", "set-settings", "set-drive", "cache-clear", "cache-info"}
 
 
 def api(path, p):
@@ -319,15 +433,21 @@ def api(path, p):
     if path == "info":
         s = settings()
         counts = {c: sum(1 for d in DOCS.values() if d["cat"] == c) for c in CAT_FOLDER}
-        return {"edition": EDITION, "server": SERVER_MODE,
-                "settings": s, "libraryOk": s.get("mode") != "offline" or is_library_data(s.get("libraryData")),
+        return {"server": SERVER_MODE,
+                "settings": {"mode": s["mode"], "libraryData": "" if SERVER_MODE else s["libraryData"],
+                             "drive": "" if SERVER_MODE else masked_link(),
+                             "driveDefault": s["driveFolder"] == DEFAULT_FOLDER},
+                "libraryOk": s["mode"] != "offline" or is_library_data(s["libraryData"]),
                 "version": VERSION, "built": META.get("built"), "pages": META.get("pages"),
                 "docs": META.get("docs"), "counts": counts}
     if path == "docs":
         cat = g("cat")
         saved = set(os.listdir(CACHE))
-        return [dict(d, available=bool(local_path(d)) or (d["driveId"] + ".pdf") in saved)
-                for d in DOCS.values() if d["cat"] == cat]
+        # the Drive ids stay in the program: the page doesn't need them
+        return [dict({k: v for k, v in d.items() if k not in ("driveId", "indexId")},
+                     available=bool(local_path(d)) or (d["driveId"] or "") + ".pdf" in saved)
+                for d in sorted(DOCS.values(), key=lambda d: (d["year"] or 0) if cat == "markos" else d["id"])
+                if d["cat"] == cat]
     if path == "alist":
         if not HAS_ALIST:
             return []
@@ -375,8 +495,10 @@ def api(path, p):
         if doc_path(doc):
             return {"ready": True, "title": doc["title"], "pages": doc["pages"],
                     "tocPage": doc.get("tocPage"), "pageOffset": doc.get("pageOffset")}
+        if not doc["driveId"]:
+            return {"error": "missing"}
         st = start_download(doc)
-        note = "الملف غير موجود في مجلد LibraryData، يتم تنزيله من جوجل درايف." if settings().get("mode") == "offline" else None
+        note = "الملف غير موجود في فولدر الكتب، يتم تنزيله من جوجل درايف." if settings().get("mode") == "offline" else None
         return {"ready": False, "note": note, "title": doc["title"], "pages": doc["pages"],
                 "tocPage": doc.get("tocPage"), "pageOffset": doc.get("pageOffset"), **st}
     if path == "progress":
@@ -393,8 +515,30 @@ def api(path, p):
         d = pick_folder()
         return {"path": d, "ok": is_library_data(d)} if d else None
     if path == "set-settings":
-        save_settings({"mode": EDITION, "libraryData": g("libraryData")})
-        return settings()
+        mode = g("mode")
+        if mode not in ("offline", "online"):
+            return {"error": "mode"}
+        if mode == "offline" and not is_library_data(g("libraryData")):
+            return {"error": "folder"}
+        save_settings(mode=mode, libraryData=g("libraryData"))
+        refresh_sources()
+        return {"ok": True}
+    if path == "set-drive":
+        fid = DEFAULT_FOLDER if g("reset") == "1" else parse_link(g("link"))
+        if not fid:
+            return {"error": "link"}
+        files = {}
+        if fid != DEFAULT_FOLDER:
+            try:
+                files = read_drive_folder(fid)
+            except Exception:
+                return {"error": "open"}
+            if not files:
+                return {"error": "empty"}
+            save_drive_files(fid, files)
+        save_settings(driveFolder=fid)
+        refresh_sources()
+        return {"ok": True, "count": len(files), "drive": masked_link()}
     if path == "cache-info":
         files = [f for f in os.listdir(CACHE) if f.endswith(".pdf")]
         return {"count": len(files), "size": sum(os.path.getsize(os.path.join(CACHE, f)) for f in files)}
@@ -439,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         try:
             if path.startswith("/api/"):
+                if not SERVER_MODE and self.headers.get("Sec-Fetch-Site") == "cross-site":
+                    return self.send_bytes(b"forbidden", "text/plain", 403)  # other web sites can't use the program
                 res = api(path[5:], parse_qs(u.query))
                 return self.send_bytes(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
             if path.startswith("/pdf/"):
@@ -538,6 +684,7 @@ def idle_watch():
 
 def main():
     global SERVER
+    threading.Thread(target=drive_start, daemon=True).start()
     if SERVER_MODE:
         port = int(IIS_PORT or PORT)
         SERVER = ThreadingHTTPServer(("127.0.0.1", port), Handler)

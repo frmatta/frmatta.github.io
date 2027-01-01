@@ -1,0 +1,1 @@
+Keep this file: settings and downloaded books stay in UserData beside the program.

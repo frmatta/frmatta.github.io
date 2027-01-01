@@ -21,7 +21,7 @@ object PdfOpener {
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "pdfs").apply { mkdirs() }
 
-    fun file(ctx: Context, doc: Doc): File = File(dir(ctx), doc.driveId + ".pdf")
+    fun file(ctx: Context, doc: Doc): File = File(dir(ctx), DriveSource.idFor(ctx, doc) + ".pdf")
 
     fun isSaved(ctx: Context, doc: Doc): Boolean = file(ctx, doc).let { it.exists() && it.length() > 0 }
 
@@ -32,13 +32,7 @@ object PdfOpener {
             launch(act, doc, page, query)
             return
         }
-        val size = if (doc.size > 0) " (" + mb(doc.size) + ")" else ""
-        AlertDialog.Builder(act)
-            .setTitle(doc.title)
-            .setMessage("سيتم تنزيل الملف من جوجل درايف$size وحفظه على الجهاز لفتحه بعد ذلك بدون إنترنت.")
-            .setPositiveButton("تنزيل") { _, _ -> download(act, doc, page, query) }
-            .setNegativeButton("إلغاء", null)
-            .show()
+        download(act, doc, page, query)   // no question: the book opens at its page when the download ends
     }
 
     private fun launch(act: Activity, doc: Doc, page: Int, query: String?) {
@@ -53,6 +47,7 @@ object PdfOpener {
 
     private fun download(act: Activity, doc: Doc, page: Int, query: String?) {
         val pad = (act.resources.displayMetrics.density * 20).toInt()
+        val driveId = DriveSource.idFor(act, doc)
         val bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             isIndeterminate = doc.size <= 0
@@ -63,6 +58,10 @@ object PdfOpener {
             setPadding(pad, pad, pad, 0)
             addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(label)
+            addView(TextView(act).apply {
+                text = (if (page > 1) "سيفتح الكتاب عند صفحة $page.\n" else "") +
+                    "يُنزَّل الكتاب أول مرة فقط، ثم يفتح بدون إنترنت."
+            })
         }
         val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
         val dlg = AlertDialog.Builder(act)
@@ -82,7 +81,7 @@ object PdfOpener {
                 var tries = 0
                 while (!done && tries < 3 && !cancel.get()) {
                     tries++
-                    var u = "https://drive.usercontent.google.com/download?id=" + doc.driveId + "&export=download&confirm=t"
+                    var u = "https://drive.usercontent.google.com/download?id=" + driveId + "&export=download&confirm=t"
                     if (uuid != null) u += "&uuid=$uuid"
                     val conn = URL(u).openConnection() as HttpURLConnection
                     conn.connectTimeout = 30000

@@ -1,7 +1,7 @@
 package com.frmatta.library
 
-import android.graphics.Color
 import android.graphics.Typeface
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,15 +14,12 @@ import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -31,7 +28,6 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.recyclerview.widget.DividerItemDecoration
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.tabs.TabLayout
@@ -50,7 +46,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tabs: TabLayout
     private lateinit var input: EditText
-    private lateinit var searchBtn: Button
+    private lateinit var searchBtn: TextView
     private lateinit var options: LinearLayout
     private lateinit var phrase: CheckBox
     private lateinit var scope: Spinner
@@ -76,10 +72,31 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
-        supportActionBar?.title = "كتابات الأب متى المسكين"
-        supportActionBar?.subtitle = "ومجلة مرقس"
         buildUi()
+        if (savedInstanceState != null) {   // after rotation or a change of theme
+            searchQuery = savedInstanceState.getString("q") ?: ""
+            markosYear = savedInstanceState.getInt("year")
+            phrase.isChecked = savedInstanceState.getBoolean("phrase")
+            scope.setSelection(savedInstanceState.getInt("scope"))
+            val t = savedInstanceState.getInt("tab")
+            if (t == 0) switchTab(0) else tabs.getTabAt(t)?.select()
+        }
         prepareDb()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("q", searchQuery)
+        outState.putInt("year", markosYear)
+        outState.putBoolean("phrase", phrase.isChecked)
+        outState.putInt("scope", scope.selectedItemPosition.coerceAtLeast(0))
+        outState.putInt("tab", tab)
+    }
+
+    private fun dbReady() {
+        db = LibraryDb.get(this)
+        refresh()
+        if (searchQuery.isNotEmpty() && searchRows.isEmpty()) searchFor(searchQuery)
     }
 
     // ------------------------------------------------------------------ UI
@@ -88,26 +105,38 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        val head = Ui.header(this, getString(R.string.app_name), null, null)
+        head.view.addView(Ui.iconButton(this, R.drawable.ic_tune, "الإعدادات") {
+            startActivity(Intent(this, ScreenActivity::class.java))
+        })
+        root.addView(head.view)
         tabs = TabLayout(this).apply {
             tabMode = TabLayout.MODE_FIXED
             tabGravity = TabLayout.GRAVITY_FILL
-            for (t in arrayOf("بحث في النص", "الكتب", "مجلة مرقس", "عن الأب متى")) addTab(newTab().setText(t))
+            for (t in arrayOf("بحث", "الكتب", "مجلة مرقس", "عن أبونا")) addTab(newTab().setText(t))
         }
         root.addView(tabs)
 
         val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), 0)
+            setPadding(dp(12), dp(10), dp(12), 0)
             gravity = Gravity.CENTER_VERTICAL
         }
         input = EditText(this).apply {
             setSingleLine()
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             textDirection = View.TEXT_DIRECTION_RTL
+            typeface = Ui.font(context)
+            setTextColor(Ui.color(context, R.color.ink))
+            setHintTextColor(Ui.color(context, R.color.muted))
+            background = Ui.cardBg(context)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            minHeight = dp(48)
         }
-        searchBtn = Button(this).apply { text = "بحث" }
+        searchBtn = Ui.button(this, "بحث", true) { runSearch() }
         searchRow.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(searchBtn)
+        searchRow.addView(searchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = dp(8) })
         root.addView(searchRow)
 
         options = LinearLayout(this).apply {
@@ -115,7 +144,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), 0, dp(8), 0)
             gravity = Gravity.CENTER_VERTICAL
         }
-        phrase = CheckBox(this).apply { text = "عبارة مطابقة" }
+        phrase = CheckBox(this).apply {
+            text = "عبارة مطابقة"
+            typeface = Ui.font(context)
+            setTextColor(Ui.color(context, R.color.ink))
+        }
         scope = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes.map { it.second })
         }
@@ -126,14 +159,16 @@ class MainActivity : AppCompatActivity() {
         status = TextView(this).apply {
             setPadding(dp(12), dp(4), dp(12), dp(4))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTextColor(Color.GRAY)
+            setTextColor(Ui.color(context, R.color.muted))
+            typeface = Ui.font(context)
         }
         root.addView(status)
 
         list = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = rowAdapter
-            addItemDecoration(DividerItemDecoration(this@MainActivity, DividerItemDecoration.VERTICAL))
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(16))
         }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
@@ -145,7 +180,6 @@ class MainActivity : AppCompatActivity() {
                 if (t.position == 2 && markosYear != 0) { markosYear = 0; refresh() }
             }
         })
-        searchBtn.setOnClickListener { runSearch() }
         input.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH ||
                 (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
@@ -158,11 +192,11 @@ class MainActivity : AppCompatActivity() {
         })
         scope.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                if (searchQuery.isNotEmpty()) runSearch()
+                if (searchQuery.isNotEmpty() && db != null) searchFor(searchQuery)
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
-        phrase.setOnCheckedChangeListener { _, _ -> if (searchQuery.isNotEmpty()) runSearch() }
+        phrase.setOnCheckedChangeListener { _, _ -> if (searchQuery.isNotEmpty() && db != null) searchFor(searchQuery) }
         switchTab(0)
     }
 
@@ -188,7 +222,7 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ data
     private fun prepareDb() {
-        if (!LibraryDb.needsPrepare(this)) { db = LibraryDb.get(this); refresh(); return }
+        if (!LibraryDb.needsPrepare(this)) { dbReady(); return }
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         val box = LinearLayout(this).apply {
             setPadding(dp(20), dp(20), dp(20), dp(8))
@@ -206,8 +240,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this).setTitle("خطأ").setMessage("تعذّر تجهيز الفهرس: $err")
                         .setPositiveButton("حسنًا", null).show()
                 } else {
-                    db = LibraryDb.get(this)
-                    refresh()
+                    dbReady()
                 }
             }
         }
@@ -223,7 +256,8 @@ class MainActivity : AppCompatActivity() {
                 status.text = if (searchQuery.isEmpty()) searchHelp(d) else searchStatus
             }
             1, 3 -> {
-                val docs = d.docs(if (tab == 1) "books" else "about")
+                val cat = if (tab == 1) "books" else "about"
+                val docs = (d.docs(cat) + DriveSource.extras(this, d, cat))
                     .filter { filter.isEmpty() || ArabicNorm.mapChars(it.title).contains(filter) }
                 rowAdapter.set(docs.map { docRow(it) })
                 status.text = "${docs.size} ملف — اضغط للفتح، واضغط مطولًا لحذف النسخة المحفوظة"
@@ -243,14 +277,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun docRow(doc: Doc) = Row(
         title = doc.title,
-        subtitle = "${doc.pages} صفحة  •  " + savedMark(doc),
+        subtitle = (if (doc.pages > 0) "${doc.pages} صفحة  •  " else "") + savedMark(doc),
         onClick = { PdfOpener.open(this, doc, 1, null) },
         onLongClick = { askDelete(doc) }
     )
 
     private fun showMarkos(d: LibraryDb, filter: String) {
         val arts = articlesCache ?: d.articles().also { articlesCache = it }
-        val vols = d.docs("markos")
+        val vols = (d.docs("markos") + DriveSource.extras(this, d, "markos")).sortedBy { it.year }
         val byId = vols.associateBy { it.id }
         fun artRow(a: Article): Row {
             val vol = byId[a.docId]
@@ -272,7 +306,7 @@ class MainActivity : AppCompatActivity() {
                 val rows = ArrayList<Row>()
                 if (vol != null) rows.add(Row(
                     title = "📖 فتح مجلد سنة $markosYear كاملًا",
-                    subtitle = "${vol.pages} صفحة  •  " + savedMark(vol),
+                    subtitle = (if (vol.pages > 0) "${vol.pages} صفحة  •  " else "") + savedMark(vol),
                     onClick = { PdfOpener.open(this, vol, 1, null) },
                     onLongClick = { askDelete(vol) }, header = true))
                 arts.filter { it.year == markosYear }.forEach { rows.add(artRow(it)) }
@@ -300,9 +334,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runSearch() {
-        val d = db ?: return
-        val q = input.text.toString().trim()
         hideKeyboard()
+        searchFor(input.text.toString().trim())
+    }
+
+    private fun searchFor(q: String) {
+        val d = db ?: return
         searchQuery = q
         if (q.isEmpty()) { searchRows = emptyList(); refresh(); return }
         val match = ArabicNorm.buildMatch(q, phrase.isChecked)
@@ -359,7 +396,7 @@ class MainActivity : AppCompatActivity() {
                 val he = hs + m.value.length
                 if (he <= sp.length) {
                     sp.setSpan(StyleSpan(Typeface.BOLD), hs, he, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sp.setSpan(BackgroundColorSpan(Color.argb(90, 255, 200, 0)), hs, he, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sp.setSpan(BackgroundColorSpan(Ui.color(this, R.color.hl)), hs, he, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 return sp
             }
@@ -367,38 +404,7 @@ class MainActivity : AppCompatActivity() {
         return text.take(160).replace('\n', ' ')
     }
 
-    // ------------------------------------------------------------------ menu / back
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "حذف كل الملفات المحفوظة")
-        menu.add(0, 2, 1, "حول البرنامج")
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            1 -> {
-                val files = PdfOpener.dir(this).listFiles() ?: emptyArray()
-                val total = files.sumOf { it.length() }
-                AlertDialog.Builder(this).setTitle("الملفات المحفوظة")
-                    .setMessage("${files.size} ملف (${PdfOpener.mb(total)}). حذفها كلها؟")
-                    .setPositiveButton("حذف") { _, _ -> files.forEach { it.delete() }; refresh() }
-                    .setNegativeButton("إلغاء", null).show()
-                return true
-            }
-            2 -> {
-                val d = db
-                AlertDialog.Builder(this).setTitle("كتابات الأب متى المسكين ومجلة مرقس")
-                    .setMessage("الإصدار ${BuildConfig.VERSION_NAME}\n" +
-                        "عدد الملفات: ${d?.meta("docs") ?: "?"}\nعدد الصفحات المفهرسة: ${d?.meta("pages") ?: "?"}\n" +
-                        "تاريخ الفهرس: ${d?.meta("built") ?: "?"}\n\n" +
-                        "البحث يعمل بدون إنترنت، ويتم تنزيل الكتاب من جوجل درايف عند فتحه لأول مرة فقط.")
-                    .setPositiveButton("حسنًا", null).show()
-                return true
-            }
-        }
-        return super.onOptionsItemSelected(item)
-    }
-
+    // ------------------------------------------------------------------ back
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (tab == 2 && markosYear != 0 && input.text.isEmpty()) { markosYear = 0; refresh(); return }
@@ -423,23 +429,14 @@ class MainActivity : AppCompatActivity() {
         override fun getItemCount() = rows.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val box = LinearLayout(parent.context).apply {
+            val c = parent.context
+            val box = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(14), dp(8), dp(14), dp(8))
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                val tv = TypedValue()
-                context.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
-                setBackgroundResource(tv.resourceId)
             }
-            val t1 = TextView(parent.context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                textDirection = View.TEXT_DIRECTION_RTL
-            }
-            val t2 = TextView(parent.context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(Color.GRAY)
-                textDirection = View.TEXT_DIRECTION_RTL
-            }
+            val t1 = Ui.text(c, "", 16f)
+            val t2 = Ui.text(c, "", 15f, false, R.color.muted)
             box.addView(t1)
             box.addView(t2)
             return VH(box, t1, t2)
@@ -448,18 +445,18 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(h: VH, position: Int) {
             val r = rows[position]
             h.t1.text = r.title
-            h.t1.setTypeface(null, if (r.header) Typeface.BOLD else Typeface.NORMAL)
-            h.t1.setTextColor(if (r.header) Color.rgb(93, 58, 26) else Color.rgb(33, 33, 33))
+            val page = r.lazySubtitle != null   // one page of a book in the search results
+            h.t1.typeface = Ui.font(this@MainActivity, r.header || page)
+            h.t1.textSize = if (r.header) 18f else 16f
+            h.t1.setTextColor(Ui.color(this@MainActivity, if (page) R.color.accent else R.color.ink))
+            h.t2.setTextColor(Ui.color(this@MainActivity, if (page) R.color.ink else R.color.muted))
             val s = r.subtitle ?: r.lazySubtitle?.let { f -> sub.getOrPut(position) { try { f() } catch (e: Exception) { "" } } }
             h.t2.text = s ?: ""
             h.t2.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
             h.box.setOnClickListener(r.onClick?.let { f -> View.OnClickListener { f() } })
             h.box.setOnLongClickListener(r.onLongClick?.let { f -> View.OnLongClickListener { f(); true } })
-            if (r.header) h.box.setBackgroundColor(Color.argb(25, 184, 134, 11)) else {
-                val tv = TypedValue()
-                h.box.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
-                h.box.setBackgroundResource(tv.resourceId)
-            }
+            h.box.background = Ui.cardBg(this@MainActivity, R.color.card, if (r.header) 12 else 8)
+            (h.box.layoutParams as RecyclerView.LayoutParams).setMargins(dp(12), if (r.header) dp(12) else dp(3), dp(12), 0)
         }
     }
 }

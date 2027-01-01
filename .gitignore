@@ -10,6 +10,6 @@ windows/data/
 windows/output/
 windows/offline-build/
 windows/build/icon.ico
-windows/web/icon.png
 *.spec
 __pycache__/
+windows/web/VERSION

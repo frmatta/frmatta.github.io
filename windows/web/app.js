@@ -1,5 +1,5 @@
 'use strict';
-/* FrMattaBooksLibrary — web UI */
+/* Fr. Matta Library — web UI */
 
 const $ = id => document.getElementById(id);
 const get = (path, params = {}) => {
@@ -27,6 +27,9 @@ function normKey(s) { return Norm.mapChars(s || '').replace(/ +/g, ' ').trim(); 
 
 // ------------------------------------------------------------------ startup
 async function init() {
+  let night = '';
+  try { night = localStorage.getItem('night'); } catch (e) { /* private window */ }
+  setNight(night === '1');
   state.info = await get('info');
   updateBadge();
   const i = state.info;
@@ -43,22 +46,23 @@ async function init() {
 }
 
 function applyEdition() {
-  const i = state.info, offline = i.edition === 'offline';
   // web site under IIS: no settings, no closing the program, no opening files on the server
-  for (const id of ['btnQuit', 'btnExternal', 'btnSettings']) $(id).classList.toggle('hidden', !!i.server);
-  // each edition has one source of books, so the mode choice is hidden
-  for (const r of document.querySelectorAll('input[name=mode]')) r.classList.add('hidden');
-  $('optOffline').classList.toggle('hidden', !offline);
-  $('rowLib').classList.toggle('hidden', !offline);
-  $('optOnline').classList.toggle('hidden', offline);
+  const server = !!state.info.server;
+  for (const id of ['btnQuit', 'btnExternal', 'btnSettings']) $(id).classList.toggle('hidden', server);
+  for (const e of document.querySelectorAll('.desk')) e.classList.toggle('hidden', server);
+  for (const e of document.querySelectorAll('.ver')) e.textContent = 'الإصدار ' + state.info.version;
 }
 
 function updateBadge() {
-  const s = state.info.settings;
-  $('modeBadge').textContent = (s.mode === 'offline'
-    ? 'نسخة بدون إنترنت — ' + (state.info.libraryOk ? (state.info.server ? 'مجلد LibraryData' : s.libraryData)
-      : 'لم يُعثر على مجلد LibraryData!')
-    : 'نسخة أونلاين — الكتب تُنزَّل من جوجل درايف عند فتحها') + (state.info.server ? ' • موقع ويب محلي' : '');
+  const i = state.info;
+  $('modeBadge').textContent = i.server ? '' : ' — ' + (i.settings.mode === 'offline'
+    ? (i.libraryOk ? 'فولدر على الجهاز' : 'لم يُعثر على فولدر الكتب!') : 'جوجل درايف');
+}
+
+function setNight(on) {
+  document.documentElement.dataset.theme = on ? 'dark' : '';
+  $('btnNight').textContent = on ? '☀ نهاري' : '🌙 ليلي';
+  try { localStorage.setItem('night', on ? '1' : ''); } catch (e) { /* private window */ }
 }
 
 async function loadDocs(cat) {
@@ -100,8 +104,15 @@ function wire() {
   $('btnToc').onclick = () => state.current && state.current.tocPage && gotoPage(state.current.tocPage);
   $('toc').onchange = () => { const p = parseInt($('toc').value, 10); if (p) gotoPage(p); };
   $('btnWindow').onclick = () => state.current && window.open('pdf/' + state.current.id + '#page=' + state.page, '_blank');
-  $('btnExternal').onclick = () => state.current && get('open-external', { doc: state.current.id });
+  $('btnExternal').onclick = () => {
+    if (!state.current) return;
+    // another program opens the book at its first page, so the page number is shown first
+    if (confirm(`اذهب إلى صفحة ${state.page}\n\nالبرنامج الآخر قد يفتح الكتاب من أوله. اذهب فيه إلى صفحة ${state.page}.`))
+      get('open-external', { doc: state.current.id });
+  };
   $('btnSettings').onclick = openSettings;
+  $('btnNight').onclick = () => setNight(document.documentElement.dataset.theme !== 'dark');
+  $('btnBack').onclick = () => document.body.classList.remove('reading');
   $('btnHelp').onclick = () => $('help').classList.remove('hidden');
   $('btnHelpClose').onclick = () => $('help').classList.add('hidden');
   $('btnQuit').onclick = async () => {
@@ -140,7 +151,7 @@ async function renderTab() {
     setStatus(`${docs.length} ${tab === 'books' ? 'كتاب' : 'ملف'}`);
     renderRows(docs.map(d => ({
       title: d.title,
-      sub: `${d.pages} صفحة` + (d.available ? '  •  ✓ متاح على الجهاز' : (d.size ? '  •  يُنزَّل عند الفتح (' + mb(d.size) + ')' : '')),
+      sub: (d.pages ? `${d.pages} صفحة` : 'كتاب جديد') + (d.available ? '  •  ✓ متاح على الجهاز' : (d.size ? '  •  يُنزَّل عند الفتح (' + mb(d.size) + ')' : '  •  يُنزَّل عند الفتح')),
       click: () => openDoc(d.id, 1), id: 'd' + d.id
     })));
     return;
@@ -250,6 +261,7 @@ async function openDoc(docId, page) {
   $('viewerBar').classList.remove('hidden');
   $('welcome').classList.add('hidden');
   $('pdf').classList.remove('hidden');
+  document.body.classList.add('reading');
   if (!same) loadToc(docId);
   gotoPage(page || 1);
 }
@@ -268,8 +280,18 @@ function gotoPage(p) {
   if (state.current.pages) p = Math.min(Math.max(1, p), state.current.pages);
   state.page = p;
   showPageNumber();
+  showHint();
   // a changing query string forces the PDF viewer to jump even inside the same file
   $('pdf').src = 'pdf/' + state.current.id + '?n=' + (++navNonce) + '#page=' + p;
+}
+
+// The page number is always visible: some browsers open a PDF at its first page.
+function showHint() {
+  const c = state.current, p = state.page, h = $('pageHint');
+  const printed = c.offset != null && p - c.offset > 0 ? ` (صفحة الكتاب المطبوعة ${p - c.offset})` : '';
+  h.textContent = '';
+  h.append('صفحة ', el('b', null, String(p)), (c.pages ? ` من ${c.pages}` : '') + printed + ' — إذا فتح الكتاب من أوله، اذهب إلى صفحة ' + p);
+  h.classList.toggle('hidden', p <= 1);
 }
 
 async function loadToc(docId) {
@@ -310,24 +332,55 @@ function waitDownload(docId, title, note) {
 }
 
 // ------------------------------------------------------------------ settings
+const LINK_ERR = {
+  link: 'الرابط غير صحيح. انسخ رابط الفولدر من جوجل درايف كاملًا.',
+  open: 'تعذّر فتح الفولدر. تأكد من الاتصال بالإنترنت ومن مشاركة الفولدر.',
+  empty: 'لا توجد كتب PDF في هذا الفولدر، أو أنه غير مشارك «لأي شخص لديه الرابط».'
+};
+
+async function reloadSources() {
+  state.info = await get('info');
+  state.docs = {};
+  updateBadge();
+  await Promise.all(['books', 'markos', 'about'].map(loadDocs));
+  renderTab();
+}
+
+async function changeLink(params) {
+  $('linkMsg').textContent = 'جارٍ فحص الفولدر…';
+  const r = await get('set-drive', params);
+  if (r.error) { $('linkMsg').textContent = 'لم يتغير الرابط. ' + (LINK_ERR[r.error] || ''); return; }
+  $('linkMsg').textContent = params.reset ? 'تم الرجوع للرابط الأصلي.' : `تم حفظ الرابط الجديد: ${r.count} ملف.`;
+  $('linkInput').value = '';
+  $('linkRow').classList.add('hidden');
+  await reloadSources();
+  showLink();
+}
+
+function showLink() {
+  $('driveMask').textContent = state.info.settings.drive;
+  $('btnLinkReset').classList.toggle('hidden', state.info.settings.driveDefault);
+}
+
 function wireSettings() {
+  const radio = v => { document.querySelector(`input[name=mode][value=${v}]`).checked = true; };
   $('btnPick').onclick = async () => {
     const r = await get('pick-folder');
     if (!r) return;
     $('libPath').value = r.path;
     $('libWarn').classList.toggle('hidden', r.ok);
+    radio('offline');
   };
+  $('btnLink').onclick = () => { $('linkRow').classList.toggle('hidden'); $('linkInput').focus(); };
+  $('btnLinkSave').onclick = () => { radio('online'); changeLink({ link: $('linkInput').value }); };
+  $('btnLinkReset').onclick = () => changeLink({ reset: 1 });
   $('btnCancel').onclick = () => $('settings').classList.add('hidden');
   $('btnSave').onclick = async () => {
-    const mode = state.info.edition === 'offline' ? 'offline' : 'online';
-    if (mode === 'offline' && !$('libPath').value) return alert('اختر مجلد LibraryData أولًا');
-    await get('set-settings', { mode, libraryData: $('libPath').value });
-    state.info = await get('info');
-    state.docs = {};
-    updateBadge();
+    const mode = document.querySelector('input[name=mode]:checked').value;
+    const r = await get('set-settings', { mode, libraryData: $('libPath').value });
+    if (r.error) { $('libWarn').classList.remove('hidden'); return; }
+    await reloadSources();
     $('settings').classList.add('hidden');
-    await Promise.all(['books', 'markos', 'about'].map(loadDocs));
-    renderTab();
   };
   $('btnClearCache').onclick = async () => {
     if (!confirm('حذف كل الكتب التي تم تنزيلها من جوجل درايف؟')) return;
@@ -339,8 +392,12 @@ function wireSettings() {
 
 async function openSettings() {
   const s = state.info.settings;
+  document.querySelector(`input[name=mode][value=${s.mode}]`).checked = true;
   $('libPath').value = s.libraryData || '';
-  $('libWarn').classList.toggle('hidden', s.mode !== 'offline' || state.info.libraryOk);
+  $('libWarn').classList.toggle('hidden', state.info.libraryOk);
+  $('linkRow').classList.add('hidden');
+  $('linkMsg').textContent = '';
+  showLink();
   showCacheInfo();
   $('settings').classList.remove('hidden');
 }

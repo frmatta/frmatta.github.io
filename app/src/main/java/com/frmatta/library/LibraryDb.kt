@@ -9,7 +9,7 @@ import java.util.zip.Inflater
 
 data class Doc(
     val id: Int, val cat: String, val title: String, val driveId: String,
-    val size: Long, val pages: Int, val year: Int
+    val size: Long, val pages: Int, val year: Int, val file: String
 )
 
 data class Hit(val pageId: Int, val doc: Doc, val page: Int)
@@ -94,10 +94,10 @@ class LibraryDb private constructor(private val db: SQLiteDatabase) {
 
     private fun loadDocs() {
         if (docCache.isNotEmpty()) return
-        db.rawQuery("SELECT id,cat,title,drive_id,size,pages,year FROM docs ORDER BY id", null).use { c ->
+        db.rawQuery("SELECT id,cat,title,drive_id,size,pages,year,file FROM docs ORDER BY id", null).use { c ->
             while (c.moveToNext()) {
                 val d = Doc(c.getInt(0), c.getString(1), c.getString(2), c.getString(3),
-                    c.getLong(4), c.getInt(5), c.getInt(6))
+                    c.getLong(4), c.getInt(5), c.getInt(6), c.getString(7) ?: "")
                 docCache[d.id] = d
             }
         }
