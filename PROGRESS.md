@@ -3,7 +3,7 @@
 Repo: frmatta/frmatta.github.io (moved from danieldobov-maker/FrMatta-Library-App). Site: web/ + pages.yml.
 
 ## Now
-Version 1.1.0 (January 2027): code written. The build and the release come next.
+Version 1.1.0 was released on 1 January 2027 (APK, Setup exe, PC zip). Not yet tried on a real phone or an IIS server. The "FR MATA" Drive folder has only books 02-51 (50 files); the old folder has about 200. Waiting for Father: copy the rest, or let the build take missing books from the old folder.
 
 ## Parts
 - `VERSION` — the version of everything. Change it to make a new release.
