@@ -64,7 +64,18 @@ async function pageTexts(ids) {
 }
 
 // ------------------------------------------------------------------ startup
+function setNight(on) {
+  document.documentElement.dataset.theme = on ? 'dark' : '';
+  $('btnNight').firstChild.textContent = on ? '☀' : '🌙';
+  $('btnNight').lastChild.textContent = on ? ' نهاري' : ' ليلي';
+  try { localStorage.setItem('night', on ? '1' : ''); } catch (e) { /* private window */ }
+}
+
 async function init() {
+  let night = '';
+  try { night = localStorage.getItem('night'); } catch (e) { /* private window */ }
+  setNight(night === '1');
+  $('btnNight').onclick = () => setNight(document.documentElement.dataset.theme !== 'dark');
   const r = await fetch('data/info.json', { cache: 'no-cache' });
   state.info = await r.json();
   const [docs, pagemap, outline] = await Promise.all([getJson('docs.json'), getJson('pagemap.json'), getJson('outline.json')]);
@@ -74,7 +85,7 @@ async function init() {
   buildPageMap(pagemap);
 
   const i = state.info;
-  $('subtitle').textContent = `${fmt(i.pages)} صفحة مفهرسة — تاريخ الفهرس ${i.built || ''}`;
+  $('ver').textContent = i.release || '';
   $('welcomeInfo').textContent = `${i.counts.books || 0} كتابًا للأب متى • ${i.counts.markos || 0} مجلدًا لمجلة مرقس • ${i.counts.about || 0} كتب عنه — ${fmt(i.pages)} صفحة يمكن البحث فيها`;
   wire();
   showTab('search');
@@ -422,8 +433,11 @@ function showPage() {
   const hint = $('hint');
   if (state.view === 'book' && p > 1) {
     hint.innerHTML = '';
-    hint.append('عارض جوجل درايف يبدأ من أول الكتاب — مرِّر إلى صفحة ', el('b', null, String(p)),
-      printed ? ` (صفحة الكتاب ${printed})` : '', ' أو اضغط «📄 نص الصفحة» لقراءة نصها هنا.');
+    const go = el('button', 'primary', '📄 اقرأ نص الصفحة هنا');
+    go.onclick = () => setView('text');
+    const say = el('span', null, 'اذهب إلى صفحة ');
+    say.append(el('b', null, String(p)), printed ? ` (المطبوعة ${printed})` : '', ' — عارض جوجل درايف يفتح الكتاب من أوله.');
+    hint.append(say, go);
     hint.classList.remove('hidden');
   } else hint.classList.add('hidden');
   if (state.view === 'text') loadText();
